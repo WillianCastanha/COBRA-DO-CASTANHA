@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Deploy na Sexta</title>
+<meta name="claude:search" content="Jogo de navegador no estilo da cobrinha com tema de programação. A pessoa guia o deploy, coleta commits e desvia de bugs, com recorde local, teclado e toque.">
+<style>
+:root{--bg:#e9eef6;--board:#fff;--ink:#17233b;--snake:#2457d6;--food:#12875a;--bug:#d13b55;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101a2e;--board:#182540;--ink:#e6edfb;--snake:#6d9bff;--food:#3fce92;--bug:#ff7088;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101a2e;--board:#182540;--ink:#e6edfb;--snake:#6d9bff;--food:#3fce92;--bug:#ff7088;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:min(440px,70vh);min-width:280px;margin:auto;padding:16px}
+h1{margin:0;font-size:1.8rem}
+p{margin:6px 0}
+canvas{width:100%;aspect-ratio:1;background:var(--board);border-radius:8px;touch-action:none;display:block}
+button{font:inherit;font-weight:600;width:100%;padding:12px;margin-top:10px;border:0;border-radius:8px;background:var(--snake);color:var(--board);cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+<h1>Deploy na Sexta</h1>
+<p>Pegue os commits (verde). Fuja dos bugs (vermelho), das paredes e de você mesmo.</p>
+<p id="hud" aria-live="polite"></p>
+<canvas id="c" width="400" height="400" aria-label="Tabuleiro do jogo"></canvas>
+<button id="btn">Começar</button>
+<p>Setas ou WASD para mover, espaço para pausar. No celular, deslize sobre o tabuleiro.</p>
+</main>
+<script>
+const SIZE = 20, CELL = 20;
+const ctx = document.getElementById('c').getContext('2d');
+const btn = document.getElementById('btn');
+const hud = document.getElementById('hud');
+const DIRS = { up:[0,-1], down:[0,1], left:[-1,0], right:[1,0] };
+const KEYS = { arrowup:'up', w:'up', arrowdown:'down', s:'down', arrowleft:'left', a:'left', arrowright:'right', d:'right' };
+
+let best = 0;
+try { best = Number(localStorage.getItem('best')) || 0; } catch {}
+let state, last = 0, acc = 0;
+
+const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+const hits = (list, p) => list.some(q => same(p, q));
+
+// Sorteia só entre casas livres: nunca entra em loop, mesmo com o tabuleiro cheio.
+function freeCell(minDistance = 0) {
+  const head = state.snake[0], free = [];
+  for (let x = 0; x < SIZE; x++) for (let y = 0; y < SIZE; y++) {
+    const p = [x, y];
+    const far = Math.abs(x - head[0]) + Math.abs(y - head[1]) >= minDistance;
+    if (far && !hits(state.snake, p) && !hits(state.bugs, p) && !(state.food && same(p, state.food))) free.push(p);
+  }
+  return free.length ? free[Math.floor(Math.random() * free.length)] : null;
+}
+
+function reset() {
+  state = { snake:[[5,10],[4,10],[3,10]], bugs:[], food:null, dir:DIRS.right, queue:[], score:0, mode:'ready' };
+  state.food = freeCell();
+}
+
+// Fila de comandos: duas teclas rápidas não se perdem nem fazem dar meia-volta.
+function turn(name) {
+  const next = DIRS[name], prev = state.queue.at(-1) || state.dir;
+  if (state.mode !== 'playing' || state.queue.length >= 2) return;
+  if (next[0] * prev[0] + next[1] * prev[1] === 0) state.queue.push(next);
+}
+
+function step() {
+  state.dir = state.queue.shift() || state.dir;
+  const [x, y] = state.snake[0];
+  const head = [x + state.dir[0], y + state.dir[1]];
+  const eats = state.food && same(head, state.food);
+  const body = eats ? state.snake : state.snake.slice(0, -1); // a cauda vai sair do lugar
+  const wall = head.some(v => v < 0 || v >= SIZE);
+  if (wall || hits(body, head) || hits(state.bugs, head)) return finish('Produção caiu!');
+
+  state.snake = [head, ...body];
+  if (!eats) return;
+  state.score++;
+  state.food = null;
+  state.food = freeCell();
+  if (state.score % 3 === 0) {
+    const bug = freeCell(6);
+    if (bug) state.bugs.push(bug);
+  }
+  if (!state.food) finish('Zerou o backlog!');
+  draw();
+}
+
+function finish(message) {
+  state.mode = 'over';
+  state.message = message;
+  best = Math.max(best, state.score);
+  try { localStorage.setItem('best', best); } catch {}
+  btn.textContent = 'Jogar de novo';
+}
+
+function toggle() {
+  if (state.mode === 'over') reset();
+  state.mode = state.mode === 'playing' ? 'paused' : 'playing';
+  btn.textContent = state.mode === 'playing' ? 'Pausar' : 'Continuar';
+}
+
+function draw() {
+  const css = getComputedStyle(document.documentElement);
+  const color = name => css.getPropertyValue(name);
+  const box = ([x, y], name) => {
+    ctx.fillStyle = color(name);
+    ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+  };
+  ctx.clearRect(0, 0, 400, 400);
+  state.snake.forEach(p => box(p, '--snake'));
+  state.bugs.forEach(p => box(p, '--bug'));
+  if (state.food) box(state.food, '--food');
+  if (state.mode === 'over' || state.mode === 'paused') {
+    ctx.fillStyle = color('--ink');
+    ctx.font = 'bold 32px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.mode === 'over' ? state.message : 'Pausado', 200, 200);
+  }
+  const text = `Commits: ${state.score}   Recorde: ${best}`;
+  if (hud.textContent !== text) hud.textContent = text;
+}
+
+// Passo fixo: a velocidade é a mesma em telas de 60 Hz ou 144 Hz.
+function loop(time) {
+  const delay = Math.max(70, 150 - state.score * 3);
+  acc = state.mode === 'playing' ? acc + Math.min(time - last, 200) : 0;
+  last = time;
+  while (acc >= delay && state.mode === 'playing') { acc -= delay; step(); }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+addEventListener('keydown', e => {
+  const key = e.key.toLowerCase();
+  if (KEYS[key]) { e.preventDefault(); turn(KEYS[key]); }
+  else if (key === ' ') { e.preventDefault(); if (!e.repeat) toggle(); }
+});
+btn.addEventListener('click', () => { toggle(); btn.blur(); });
+
+let start = null;
+const canvas = ctx.canvas;
+canvas.addEventListener('pointerdown', e => { start = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (!start) return;
+  const dx = e.clientX - start[0], dy = e.clientY - start[1];
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+  turn(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  start = [e.clientX, e.clientY];
+});
+canvas.addEventListener('pointerup', () => start = null);
+document.addEventListener('visibilitychange', () => { if (document.hidden && state.mode === 'playing') toggle(); });
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
